@@ -216,9 +216,20 @@ fn init(_app: &mut App, gfx: &mut Graphics, plugins: &mut Plugins) -> OculanteSt
 
     // File names can also be piped in. They are read in the background, so the
     // start is never held up by a pipe that stays open without delivering anything.
+    let no_cli_paths = paths_to_open.is_empty();
     state.piped_paths = piped_paths(&matches, paths_to_open.clone());
 
     open_paths(&mut state, paths_to_open);
+
+    // Without an image argument, reopen the last viewed image. Piped paths win
+    // over this; if stdin turns out to be empty, `update` restores it instead.
+    if no_cli_paths
+        && state.piped_paths.is_none()
+        && !matches.contains_id("stdin")
+        && !matches.contains_id("l")
+    {
+        restore_last_image(&mut state);
+    }
 
     if matches.contains_id("stdin") {
         debug!("Trying to read from pipe");
@@ -515,14 +526,7 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                         app.window().width() as f32 / 2.,
                         app.window().height() as f32 / 2.,
                     );
-                    let target = zoom_anchor(&state.image_geometry, center, delta);
-                    state.image_geometry.offset -= scale_pt(
-                        state.image_geometry.offset,
-                        target,
-                        state.image_geometry.scale,
-                        delta,
-                    );
-                    state.image_geometry.scale += delta;
+                    zoom_towards(state, center, new_scale);
                 }
             }
             if key_pressed(app, state, ZoomOut) {
@@ -535,14 +539,7 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                         app.window().width() as f32 / 2.,
                         app.window().height() as f32 / 2.,
                     );
-                    let target = zoom_anchor(&state.image_geometry, center, delta);
-                    state.image_geometry.offset -= scale_pt(
-                        state.image_geometry.offset,
-                        target,
-                        state.image_geometry.scale,
-                        delta,
-                    );
-                    state.image_geometry.scale += delta;
+                    zoom_towards(state, center, new_scale);
                 }
             }
         }
@@ -602,14 +599,7 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                     let new_scale = state.image_geometry.scale + delta;
                     // limit scale
                     if new_scale > 0.01 && new_scale < 40. {
-                        let target = zoom_anchor(&state.image_geometry, state.cursor, delta);
-                        state.image_geometry.offset -= scale_pt(
-                            state.image_geometry.offset,
-                            target,
-                            state.image_geometry.scale,
-                            delta,
-                        );
-                        state.image_geometry.scale += delta;
+                        zoom_towards(state, state.cursor, new_scale);
                     }
                 } else {
                     // The wheel changes images: map scroll-down == next, as
@@ -734,6 +724,7 @@ fn update(app: &mut App, state: &mut OculanteState) {
     }
 
     // File names piped in at startup arrive from a background thread
+    let mut restore_last = false;
     if let Some(receiver) = &state.piped_paths {
         match receiver.try_recv() {
             Ok(paths) => {
@@ -741,7 +732,12 @@ fn update(app: &mut App, state: &mut OculanteState) {
                 open_paths(state, paths);
                 app.window().request_frame();
             }
-            Err(mpsc::TryRecvError::Disconnected) => state.piped_paths = None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                state.piped_paths = None;
+                // Nothing came in through the pipe. Fall back to the image
+                // from the last session, if there is one.
+                restore_last = state.current_path.is_none();
+            }
             Err(mpsc::TryRecvError::Empty) => {
                 // The loop only runs on events, so keep it going for a moment.
                 // Names that arrive later are picked up with the next event.
@@ -750,6 +746,9 @@ fn update(app: &mut App, state: &mut OculanteState) {
                 }
             }
         }
+    }
+    if restore_last && restore_last_image(state) {
+        app.window().request_frame();
     }
 
     // The info panel statistics are expensive to collect. Only request them
@@ -1184,9 +1183,13 @@ fn drawe(app: &mut App, gfx: &mut Graphics, plugins: &mut Plugins, state: &mut O
 
         state.key_grab = ctx.wants_keyboard_input();
 
+        // Where the image area is centred. Zooming uses it to bring the point
+        // it resolves to into the middle of the view.
+        let draw_area = ctx.available_rect();
+        state.view_center = Vector2::new(draw_area.center().x, draw_area.center().y);
+
         if state.reset_image {
             if let Some(current_image) = &state.current_image {
-                let draw_area = ctx.available_rect();
                 let window_size = nalgebra::Vector2::new(
                     draw_area.width().min(app.window().width() as f32),
                     draw_area.height().min(app.window().height() as f32),

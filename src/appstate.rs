@@ -69,6 +69,8 @@ pub struct OculanteState {
     pub scroll_remainder: Vector2<f32>,
     /// Accumulated wheel distance for switching images, see the mouse wheel handling
     pub image_scroll_remainder: f32,
+    /// Centre of the area the image is displayed in, in window coordinates
+    pub view_center: Vector2<f32>,
     pub texture_channel: (Sender<Frame>, Receiver<Frame>),
     pub message_channel: (Sender<Message>, Receiver<Message>),
     /// Channel to load images from
@@ -176,6 +178,7 @@ impl Default for OculanteState {
             mouse_delta: Default::default(),
             scroll_remainder: Default::default(),
             image_scroll_remainder: Default::default(),
+            view_center: Default::default(),
             current_texture: Default::default(),
             current_image: Default::default(),
             current_path: Default::default(),

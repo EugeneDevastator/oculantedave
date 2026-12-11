@@ -128,6 +128,10 @@ pub fn settings_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, _gfx
                                         ;
                                     }, ui);
 
+                                    configuration_item_ui("Open last image on start", "When no image is given on the command line, reopen the image from the previous session. Does nothing if the file no longer exists.", |ui| {
+                                        ui.styled_checkbox(&mut state.persistent_settings.open_last_image, "");
+                                    }, ui);
+
                                     configuration_item_ui("Wrap images at folder boundaries", "Repeats the current directory when you move past the first or last file in the current directory.", |ui| {
                                         if ui
                                         .styled_checkbox(&mut state.persistent_settings.wrap_folder, "")

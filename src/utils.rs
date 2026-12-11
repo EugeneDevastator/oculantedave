@@ -775,23 +775,57 @@ pub fn scale_pt(
 ///
 /// When zooming in, a point in the empty space around the image is not useful:
 /// it would keep that empty space fixed and the image could grow away from the
-/// view. Instead clamp the target to the displayed image rectangle, so the
-/// closest edge or corner is used and the image grows into the view.
-pub fn zoom_anchor(
+/// view. Instead clamp the target to the displayed image rectangle and move
+/// that point to the centre of the view, so the closest edge or corner is used
+/// and the image grows into the view.
+pub fn zoom_geometry(
     geometry: &ImageGeometry,
+    view_center: Vector2<f32>,
     target: Vector2<f32>,
-    delta: f32,
-) -> Vector2<f32> {
-    if delta <= 0.0 {
-        return target;
+    new_scale: f32,
+) -> (Vector2<f32>, f32) {
+    let old_scale = geometry.scale;
+    let delta = new_scale - old_scale;
+    if delta == 0.0 {
+        return (geometry.offset, old_scale);
     }
+
     let min = geometry.offset;
     let max = min
         + Vector2::new(
-            geometry.dimensions.0 as f32 * geometry.scale,
-            geometry.dimensions.1 as f32 * geometry.scale,
+            geometry.dimensions.0 as f32 * old_scale,
+            geometry.dimensions.1 as f32 * old_scale,
         );
-    Vector2::new(target.x.clamp(min.x, max.x), target.y.clamp(min.y, max.y))
+    let inside = target.x >= min.x
+        && target.x <= max.x
+        && target.y >= min.y
+        && target.y <= max.y;
+
+    if delta > 0.0 && !inside {
+        // The target is on the background around the image. Use the closest
+        // point of the image and put it in the middle of the view, so zooming
+        // in moves towards the image instead of growing empty space.
+        let anchor = Vector2::new(target.x.clamp(min.x, max.x), target.y.clamp(min.y, max.y));
+        let image_point = (anchor - geometry.offset) / old_scale;
+        (view_center - image_point * new_scale, new_scale)
+    } else {
+        // Keep the point under the cursor (or the centre) fixed.
+        (
+            geometry.offset - scale_pt(geometry.offset, target, old_scale, delta),
+            new_scale,
+        )
+    }
+}
+
+pub fn zoom_towards(state: &mut OculanteState, target: Vector2<f32>, new_scale: f32) {
+    let (offset, scale) = zoom_geometry(
+        &state.image_geometry,
+        state.view_center,
+        target,
+        new_scale,
+    );
+    state.image_geometry.offset = offset;
+    state.image_geometry.scale = scale;
 }
 
 pub fn pos_from_coord(
@@ -948,6 +982,31 @@ pub fn clipboard_copy(img: &DynamicImage) {
             bytes: std::borrow::Cow::Borrowed(img.to_rgba8().as_bytes()),
         });
     }
+}
+
+/// Reopen the most recently viewed image from the saved session.
+///
+/// Returns false when there is nothing to restore, for example on a first run
+/// or when the file has been moved or deleted.
+pub fn restore_last_image(state: &mut OculanteState) -> bool {
+    if !state.persistent_settings.open_last_image || state.current_path.is_some() {
+        return false;
+    }
+    let path = state
+        .volatile_settings
+        .recent_images
+        .iter()
+        .find(|path| path.is_file())
+        .cloned();
+    let Some(path) = path else {
+        return false;
+    };
+
+    debug!("Restoring last image {}", path.display());
+    state.is_loaded = false;
+    state.current_path = Some(path.clone());
+    state.player.load(&path);
+    true
 }
 
 pub fn load_image_from_path(p: &Path, state: &mut OculanteState) {
@@ -1107,19 +1166,8 @@ pub fn clipboard_to_image() -> Result<DynamicImage> {
 }
 
 pub fn set_zoom(scale: f32, from_center: Option<Vector2<f32>>, state: &mut OculanteState) {
-    let delta = scale - state.image_geometry.scale;
-    let zoom_point = zoom_anchor(
-        &state.image_geometry,
-        from_center.unwrap_or(state.cursor),
-        delta,
-    );
-    state.image_geometry.offset -= scale_pt(
-        state.image_geometry.offset,
-        zoom_point,
-        state.image_geometry.scale,
-        delta,
-    );
-    state.image_geometry.scale = scale;
+    let target = from_center.unwrap_or(state.cursor);
+    zoom_towards(state, target, scale);
 }
 
 pub fn get_pixel_checked(img: &DynamicImage, x: u32, y: u32) -> Option<Rgba<u8>> {
@@ -1174,8 +1222,8 @@ mod scroll_tests {
 }
 
 #[cfg(test)]
-mod zoom_anchor_tests {
-    use super::zoom_anchor;
+mod zoom_geometry_tests {
+    use super::zoom_geometry;
     use crate::appstate::ImageGeometry;
     use nalgebra::Vector2;
 
@@ -1188,31 +1236,56 @@ mod zoom_anchor_tests {
     }
 
     #[test]
-    fn zoom_in_anchors_to_the_image_bounds() {
+    fn zoom_in_keeps_a_point_inside_the_image_under_the_cursor() {
         let geometry = geometry();
+        let cursor = Vector2::new(150.0, 75.0);
+        let (offset, scale) = zoom_geometry(&geometry, Vector2::new(500.0, 400.0), cursor, 2.0);
+        assert_eq!(scale, 2.0);
+        // The point under the cursor must still be under the cursor.
+        let point_in_image = (cursor - geometry.offset) / geometry.scale;
+        assert_eq!(offset + point_in_image * scale, cursor);
+    }
 
-        // Outside on the top left: use the top left corner.
-        assert_eq!(
-            zoom_anchor(&geometry, Vector2::new(0.0, 0.0), 1.0),
-            Vector2::new(100.0, 50.0)
-        );
-        // Outside on the right: keep the cursor height, use the right edge.
-        assert_eq!(
-            zoom_anchor(&geometry, Vector2::new(1000.0, 100.0), 1.0),
-            Vector2::new(300.0, 100.0)
-        );
-        // Outside on the bottom right: use the bottom right corner.
-        assert_eq!(
-            zoom_anchor(&geometry, Vector2::new(500.0, 500.0), 1.0),
-            Vector2::new(300.0, 150.0)
-        );
+    #[test]
+    fn zoom_in_outside_centers_the_closest_corner() {
+        let geometry = geometry();
+        let view_center = Vector2::new(500.0, 400.0);
+        let (offset, scale) = zoom_geometry(&geometry, view_center, Vector2::new(1000.0, 500.0), 2.0);
+        assert_eq!(scale, 2.0);
+        // The bottom right corner of the image is now in the middle of the view.
+        let corner = Vector2::new(200.0, 100.0);
+        assert_eq!(offset + corner * scale, view_center);
+    }
 
-        // A target inside the image is kept.
-        let inside = Vector2::new(150.0, 75.0);
-        assert_eq!(zoom_anchor(&geometry, inside, 1.0), inside);
+    #[test]
+    fn zoom_in_outside_centers_the_closest_edge_point() {
+        let geometry = geometry();
+        let view_center = Vector2::new(500.0, 400.0);
+        let (offset, scale) = zoom_geometry(&geometry, view_center, Vector2::new(1000.0, 100.0), 2.0);
+        let edge_point = Vector2::new(200.0, 50.0);
+        assert_eq!(offset + edge_point * scale, view_center);
+    }
 
-        // Zooming out is not clamped.
-        let outside = Vector2::new(0.0, 0.0);
-        assert_eq!(zoom_anchor(&geometry, outside, -1.0), outside);
+    #[test]
+    fn zoom_out_keeps_the_target_fixed() {
+        let geometry = geometry();
+        let target = Vector2::new(0.0, 0.0);
+        let (offset, scale) = zoom_geometry(&geometry, Vector2::new(500.0, 400.0), target, 0.5);
+        assert_eq!(scale, 0.5);
+        let point_in_image = (target - geometry.offset) / geometry.scale;
+        assert_eq!(offset + point_in_image * scale, target);
+    }
+
+    #[test]
+    fn no_scale_change_keeps_the_geometry() {
+        let geometry = geometry();
+        let (offset, scale) = zoom_geometry(
+            &geometry,
+            Vector2::new(500.0, 400.0),
+            Vector2::new(0.0, 0.0),
+            1.0,
+        );
+        assert_eq!(offset, geometry.offset);
+        assert_eq!(scale, geometry.scale);
     }
 }

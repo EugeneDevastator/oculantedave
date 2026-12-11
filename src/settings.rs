@@ -53,6 +53,8 @@ pub struct PersistentSettings {
     pub max_cache: usize,
     /// How many recent images to keep track of
     pub max_recents: u8,
+    /// Reopen the last viewed image when starting without an image argument
+    pub open_last_image: bool,
     pub show_scrub_bar: bool,
     pub wrap_folder: bool,
     /// Whether to keep the image edit stack
@@ -95,6 +97,7 @@ impl Default for PersistentSettings {
             keep_view: Default::default(),
             max_cache: 30,
             max_recents: 12,
+            open_last_image: true,
             show_scrub_bar: Default::default(),
             wrap_folder: true,
             keep_edits: Default::default(),
