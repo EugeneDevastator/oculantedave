@@ -13,6 +13,10 @@ use std::ffi::OsStr;
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -273,6 +277,13 @@ pub struct Player {
     pub cache: Cache,
     watcher: HashMap<PathBuf, SystemTime>,
     decoder_opts: DecoderSettings,
+    /// Incremented for every load request. Only the newest request is decoded,
+    /// which keeps bursts (mouse wheel, scrubber drag) from running a full
+    /// decode per step.
+    load_generation: Arc<AtomicU64>,
+    /// Held while an image is decoded. Requests queue on it instead of
+    /// decoding in parallel and fighting over CPU and disk.
+    decode_lock: Arc<Mutex<()>>,
 }
 
 impl Player {
@@ -294,6 +305,8 @@ impl Player {
             },
             watcher: Default::default(),
             decoder_opts,
+            load_generation: Default::default(),
+            decode_lock: Default::default(),
         }
     }
 
@@ -321,11 +334,13 @@ impl Player {
         self.stop();
         let (stop_sender, stop_receiver): (Sender<()>, Receiver<()>) = mpsc::channel();
         self.stop_sender = stop_sender;
+        // Any request that is older than this one gives up instead of decoding.
+        let generation = self.load_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         if let Some(cached_image) = self.cache.get(img_location) {
             debug!("Cache hit for {}", img_location.display());
 
-            let frame = Frame::new_still(cached_image);
+            let frame = Frame::new_still_shared(cached_image);
             if let Some(fs) = forced_frame_source {
                 debug!("Frame source set to {fs}");
                 _ = self.image_sender.send(frame.transmute(fs));
@@ -344,6 +359,9 @@ impl Player {
             stop_receiver,
             forced_frame_source,
             self.decoder_opts,
+            generation,
+            self.load_generation.clone(),
+            self.decode_lock.clone(),
         );
 
         if let Ok(meta) = std::fs::metadata(img_location) {
@@ -362,6 +380,7 @@ impl Player {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn send_image_threaded(
     img_location: &Path,
     texture_sender: Sender<Frame>,
@@ -369,11 +388,42 @@ pub fn send_image_threaded(
     stop_receiver: Receiver<()>,
     forced_frame_source: Option<Frame>,
     decoder_opts: DecoderSettings,
+    generation: u64,
+    load_generation: Arc<AtomicU64>,
+    decode_lock: Arc<Mutex<()>>,
 ) {
     let loc = img_location.to_owned();
 
     let path = img_location.to_path_buf();
     thread::spawn(move || {
+        // A burst of navigation requests (mouse wheel, scrubber drag) makes
+        // this function run many times. Wait for the decode that is currently
+        // running and give up as soon as a newer request exists. This way one
+        // decoder at a time does the work and only the image that is actually
+        // wanted is decoded.
+        let _decode_guard = loop {
+            if stop_receiver.try_recv().is_ok()
+                || load_generation.load(Ordering::SeqCst) != generation
+            {
+                debug!("Dropping stale image request for {}", loc.display());
+                return;
+            }
+            match decode_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            }
+        };
+
+        // The lock might have been acquired after a newer request arrived.
+        if stop_receiver.try_recv().is_ok() || load_generation.load(Ordering::SeqCst) != generation
+        {
+            debug!("Dropping stale image request for {}", loc.display());
+            return;
+        }
+
         let mut framecache = vec![];
         let mut timer = std::time::Instant::now();
 
@@ -394,7 +444,7 @@ pub fn send_image_threaded(
                             if first {
                                 _ = texture_sender
                                     .clone()
-                                    .send(Frame::new_reset(buffer.clone()));
+                                    .send(Frame::AnimationStart(buffer.clone()));
                             } else {
                                 let _ = texture_sender.send(f.clone());
                             }
@@ -408,7 +458,9 @@ pub fn send_image_threaded(
                         }
                         Frame::Still(ref mut buffer) => {
                             debug!("Received image in {:?}", timer.elapsed());
-                            _ = rotate_dynimage(buffer, &path);
+                            // The freshly decoded frame is not shared, so this
+                            // normally does not copy anything.
+                            _ = rotate_dynimage(Arc::make_mut(buffer), &path);
 
                             // TODO force frame sournce
                             if let Some(new_frame) = forced_frame_source {
@@ -462,19 +514,19 @@ pub fn send_image_threaded(
 #[derive(Debug, Clone, PartialEq, Display)]
 pub enum Frame {
     /// A regular still frame (most common)
-    Still(DynamicImage),
+    Still(Arc<DynamicImage>),
     /// Part of an animation. Delay in ms
-    Animation(DynamicImage, u16),
+    Animation(Arc<DynamicImage>, u16),
     /// First frame of animation. This is necessary to reset the image and stop the player.
-    AnimationStart(DynamicImage),
+    AnimationStart(Arc<DynamicImage>),
     /// Result of an edit operation with image
-    EditResult(DynamicImage),
+    EditResult(Arc<DynamicImage>),
     /// Only update the current texture.
     UpdateTexture,
     /// TODO: Replace with edit result. A result of a compare operation. Image keeps transform.
-    CompareResult(DynamicImage, ImageGeometry),
+    CompareResult(Arc<DynamicImage>, ImageGeometry),
     /// A member of a custom image collection, for example when dropping many files or opening the app with more than one file as argument
-    ImageCollectionMember(DynamicImage),
+    ImageCollectionMember(Arc<DynamicImage>),
 }
 
 impl Frame {
@@ -483,16 +535,16 @@ impl Frame {
     }
 
     pub fn new_reset(buffer: DynamicImage) -> Frame {
-        Frame::AnimationStart(buffer)
+        Frame::AnimationStart(Arc::new(buffer))
     }
 
     pub fn new_animation(buffer: DynamicImage, delay_ms: u16) -> Frame {
-        Frame::Animation(buffer, delay_ms)
+        Frame::Animation(Arc::new(buffer), delay_ms)
     }
 
     #[allow(dead_code)]
     pub fn new_edit(buffer: DynamicImage) -> Frame {
-        Frame::EditResult(buffer)
+        Frame::EditResult(Arc::new(buffer))
     }
 
     #[allow(dead_code)]
@@ -501,6 +553,10 @@ impl Frame {
     }
 
     pub fn new_still(buffer: DynamicImage) -> Frame {
+        Frame::Still(Arc::new(buffer))
+    }
+
+    pub fn new_still_shared(buffer: Arc<DynamicImage>) -> Frame {
         Frame::Still(buffer)
     }
 
@@ -520,7 +576,10 @@ impl Frame {
                 | Frame::AnimationStart(ref mut image_buffer)
                 | Frame::EditResult(ref mut image_buffer)
                 | Frame::CompareResult(ref mut image_buffer, _)
-                | Frame::ImageCollectionMember(ref mut image_buffer) => *image_buffer = img.clone(),
+                | Frame::ImageCollectionMember(ref mut image_buffer) => {
+                    // Sharing the Arc, no pixel buffer is copied.
+                    *image_buffer = img.clone()
+                }
                 Frame::UpdateTexture => (),
             },
             Frame::UpdateTexture => (),
@@ -528,8 +587,14 @@ impl Frame {
         forced_variant
     }
 
-    /// Return the image buffor of a `Frame`.
+    /// Return the image buffer of a `Frame`. Clones the buffer, prefer
+    /// [`Self::get_image_shared`] when the caller can work with a reference.
     pub fn get_image(&self) -> Option<DynamicImage> {
+        self.get_image_shared().map(|img| img.as_ref().clone())
+    }
+
+    /// Return a reference-counted image buffer of a `Frame`.
+    pub fn get_image_shared(&self) -> Option<Arc<DynamicImage>> {
         match self {
             Frame::AnimationStart(img)
             | Frame::Still(img)
@@ -719,15 +784,19 @@ pub fn pos_from_coord(
 }
 
 pub fn send_extended_info(
-    current_image: &Option<DynamicImage>,
+    current_image: &Option<Arc<DynamicImage>>,
     current_path: &Option<PathBuf>,
     channel: &(Sender<ExtendedImageInfo>, Receiver<ExtendedImageInfo>),
 ) {
     if let Some(img) = current_image {
-        let copied_img = img.to_rgba8();
+        // Only a pointer is copied here. Converting the image and scanning it
+        // for the histogram happens on the worker thread, never on the UI
+        // thread while the next image is already being shown.
+        let img = img.clone();
         let sender = channel.0.clone();
         let current_path = current_path.clone();
         thread::spawn(move || {
+            let copied_img = img.to_rgba8();
             let mut e_info = ExtendedImageInfo::from_image(&copied_img);
             if let Some(p) = current_path {
                 _ = e_info.with_exif(&p);
@@ -737,6 +806,25 @@ pub fn send_extended_info(
             _ = sender.send(e_info);
         });
     }
+}
+
+/// The metadata that is needed to preserve EXIF data when saving an image.
+///
+/// The info panel is the only place that shows the expensive statistics, so
+/// they are only collected while it is open. If the image was never analysed,
+/// this reads the metadata just in time before writing a file.
+pub fn metadata_for_save(
+    metadata: &Option<ExtendedImageInfo>,
+    current_path: &Option<PathBuf>,
+) -> Option<ExtendedImageInfo> {
+    if let Some(info) = metadata {
+        return Some(info.clone());
+    }
+    let path = current_path.as_ref()?;
+    let mut info = ExtendedImageInfo::default();
+    _ = info.with_exif(path);
+    _ = info.with_dicom(path);
+    Some(info)
 }
 
 pub trait ImageExt {
@@ -879,6 +967,7 @@ pub fn clear_image(state: &mut OculanteState) {
         state.current_texture.clear();
         state.current_path = None;
         state.image_metadata = None;
+        state.info_requested = false;
         return;
     }
     // prevent reload if at last or first

@@ -124,24 +124,24 @@ pub fn get_image_filenames_for_directory(folder_path: &Path) -> Result<Vec<PathB
     let info = std::fs::read_dir(folder_path)?;
 
     // TODO: Are symlinks handled correctly?
+    // Cache the name used for sorting once instead of allocating on every
+    // comparison.
     let mut dir_files = info
         .flatten()
         .map(|x| x.path())
         .filter(|x| is_ext_compatible(x))
-        .collect::<Vec<PathBuf>>();
+        .map(|p| {
+            let name = p
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
+            (name, p)
+        })
+        .collect::<Vec<_>>();
 
-    dir_files.sort_unstable_by(|a, b| {
-        lexical_sort::natural_lexical_cmp(
-            &a.file_name()
-                .map(|f| f.to_string_lossy())
-                .unwrap_or_default(),
-            &b.file_name()
-                .map(|f| f.to_string_lossy())
-                .unwrap_or_default(),
-        )
-    });
+    dir_files.sort_unstable_by(|a, b| lexical_sort::natural_lexical_cmp(&a.0, &b.0));
 
-    Ok(dir_files)
+    Ok(dir_files.into_iter().map(|(_, p)| p).collect())
 }
 
 /// Find first valid image from the directory

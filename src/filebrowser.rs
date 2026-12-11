@@ -1,4 +1,5 @@
 use super::icons::*;
+#[cfg(feature = "file_open")]
 use crate::appstate::OculanteState;
 use crate::file_encoder::FileEncoder;
 use crate::settings::VolatileSettings;
@@ -11,6 +12,7 @@ use notan::egui::{self, *};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use strum::IntoEnumIterator;
 
@@ -63,6 +65,14 @@ struct Disk {
 }
 
 #[derive(Debug, Clone)]
+pub struct BrowserEntry {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// Lowercased file name, used for filtering without allocating per frame.
+    name_lower: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct BrowserState {
     filename: String,
     thumbnails: Thumbnails,
@@ -70,7 +80,11 @@ pub struct BrowserState {
     search_active: bool,
     listview_active: bool,
     path_active: bool,
-    pub entries: Option<Vec<PathBuf>>,
+    /// Shared so that cloning the browser state every frame stays cheap.
+    pub entries: Option<Arc<Vec<BrowserEntry>>>,
+    /// Indices into `entries` that match `search_term`, with the term they were
+    /// calculated for.
+    filtered: Option<(String, Arc<Vec<usize>>)>,
     pub last_dir: BrowserDir,
     drives: Option<Vec<Disk>>,
 }
@@ -86,11 +100,9 @@ impl BrowserState {
                     state.last_dir,
                     state
                         .entries
-                        .as_deref()
-                        .and_then(|entries| {
-                            let entry = entries.first()?;
-                            entry.parent()
-                        })
+                        .as_ref()
+                        .and_then(|entries| entries.first())
+                        .and_then(|entry| entry.path.parent())
                         .map(|last_parent| Some(last_parent) == this_parent)
                         .unwrap_or_default(),
                 )
@@ -134,6 +146,7 @@ impl Default for BrowserState {
             listview_active: Default::default(),
             path_active: Default::default(),
             entries: Default::default(),
+            filtered: Default::default(),
             last_dir: BrowserDir::default(),
             drives: Default::default(),
         }
@@ -185,22 +198,37 @@ pub fn browse<F: FnMut(&PathBuf)>(
         state.drives = Some(disks);
     }
 
-    let b_entries: Vec<PathBuf> = vec![];
-    let entries = state
-        .entries
-        .as_ref()
-        .unwrap_or(&b_entries)
-        .iter()
-        .filter(|e| {
-            e.file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains(&state.search_term.to_lowercase())
-        })
-        .collect::<Vec<_>>();
+    // Filtering is cached: lowercasing every file name on every frame is
+    // noticeable in folders with many images.
+    let search_term = state.search_term.to_lowercase();
+    let filter_dirty = match &state.filtered {
+        Some((cached_term, _)) => cached_term != &search_term,
+        None => true,
+    };
+    if filter_dirty {
+        let filtered = state
+            .entries
+            .as_ref()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry.name_lower.contains(&search_term))
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        state.filtered = Some((search_term, Arc::new(filtered)));
+    }
 
-    let num_entries = entries.len();
+    // Cloning the Arcs keeps the rest of this function free to borrow `state`.
+    let all_entries = state.entries.clone().unwrap_or_default();
+    let filtered = state
+        .filtered
+        .as_ref()
+        .map(|(_, filtered)| filtered.clone())
+        .unwrap_or_default();
+    let num_entries = filtered.len();
 
     let item_spacing = 6.;
     ui.add_space(item_spacing);
@@ -493,12 +521,17 @@ pub fn browse<F: FnMut(&PathBuf)>(
                             (THUMB_SIZE[1] + THUMB_CAPTION_HEIGHT) as f32,
                             num_rows,
                             |ui, row_range| {
-                                let range = (row_range.start * thumbs_per_row as usize)
-                                    ..(row_range.end * thumbs_per_row as usize).min(num_entries);
-                                let mut visible_entries: Vec<&PathBuf> = vec![];
-                                for i in range {
-                                    if let Some(e) = entries.get(i) {
-                                        visible_entries.push(e);
+                                let start =
+                                    (row_range.start * thumbs_per_row as usize).min(num_entries);
+                                let end =
+                                    (row_range.end * thumbs_per_row as usize).min(num_entries);
+                                let mut visible_entries: Vec<&BrowserEntry> =
+                                    Vec::with_capacity(end - start);
+                                if let Some(indices) = filtered.get(start..end) {
+                                    for &index in indices {
+                                        if let Some(entry) = all_entries.get(index) {
+                                            visible_entries.push(entry);
+                                        }
                                     }
                                 }
                                 if state.listview_active {
@@ -513,39 +546,42 @@ pub fn browse<F: FnMut(&PathBuf)>(
                                                 }
                                             }
                                         } else {
-                                            for de in visible_entries.iter().filter(|e| e.is_dir())
-                                            {
-                                                if render_file_icon(de, ui, &mut state.thumbnails)
-                                                    .clicked()
+                                            for de in visible_entries.iter().filter(|e| e.is_dir) {
+                                                if render_file_icon(
+                                                    &de.path,
+                                                    true,
+                                                    ui,
+                                                    &mut state.thumbnails,
+                                                )
+                                                .clicked()
                                                 {
-                                                    *path = de.to_path_buf();
+                                                    *path = de.path.to_path_buf();
                                                 }
                                             }
 
-                                            for de in visible_entries {
-                                                if de.is_file()
-                                                    && render_file_icon(
-                                                        de,
-                                                        ui,
-                                                        &mut state.thumbnails,
-                                                    )
-                                                    .clicked()
+                                            for de in visible_entries.iter().filter(|e| !e.is_dir) {
+                                                if render_file_icon(
+                                                    &de.path,
+                                                    false,
+                                                    ui,
+                                                    &mut state.thumbnails,
+                                                )
+                                                .clicked()
                                                 {
-                                                    settings.last_open_directory = if de.is_file() {
-                                                        de.parent()
-                                                            .and_then(|parent| {
-                                                                parent.canonicalize().ok()
-                                                            })
-                                                            .unwrap_or_default()
-                                                    } else {
-                                                        de.clone()
-                                                    };
+                                                    settings.last_open_directory = de
+                                                        .path
+                                                        .parent()
+                                                        .and_then(|parent| {
+                                                            parent.canonicalize().ok()
+                                                        })
+                                                        .unwrap_or_default();
                                                     if !save {
                                                         state.search_active = false;
                                                         state.search_term.clear();
-                                                        callback(de);
+                                                        callback(&de.path);
                                                     } else {
                                                         state.filename = de
+                                                            .path
                                                             .file_name()
                                                             .map(|f| {
                                                                 f.to_string_lossy().to_string()
@@ -625,30 +661,38 @@ pub fn browse<F: FnMut(&PathBuf)>(
                     .into_iter()
                     .flatten()
                     .filter(|de| !de.file_name().to_string_lossy().starts_with("."))
-                    .filter(|de| {
-                        de.path().is_dir()
-                            || filter.contains(&de.path().ext().to_lowercase().as_str())
+                    .filter_map(|de| {
+                        let entry_path = de.path();
+                        // `file_type` comes from the directory entry, so this
+                        // usually needs no additional stat per file. Symlinks
+                        // are resolved because they can point to folders.
+                        let file_type = de.file_type().ok()?;
+                        let is_dir = if file_type.is_symlink() {
+                            entry_path.is_dir()
+                        } else {
+                            file_type.is_dir()
+                        };
+                        let name_lower = de.file_name().to_string_lossy().to_lowercase();
+                        if !is_dir && !filter.contains(&entry_path.ext().to_lowercase().as_str()) {
+                            return None;
+                        }
+                        Some(BrowserEntry {
+                            path: entry_path,
+                            is_dir,
+                            name_lower,
+                        })
                     })
-                    .map(|d| d.path())
                     .collect::<Vec<_>>();
 
-                contents.sort_by(|a, b| {
-                    a.file_name()
-                        .map(|f| f.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .cmp(
-                            &b.file_name()
-                                .map(|f| f.to_string_lossy().to_string())
-                                .unwrap_or_default()
-                                .to_lowercase(),
-                        )
-                });
-                contents.sort_by_key(|b| std::cmp::Reverse(b.is_dir()));
-                state.entries = Some(contents);
+                // One cached key per entry instead of lowercasing and stat-ing
+                // inside the comparison.
+                contents.sort_by_cached_key(|entry| (!entry.is_dir, entry.name_lower.clone()));
+                state.entries = Some(Arc::new(contents));
+                state.filtered = None;
             }
             Err(_e) => {
                 state.entries = None;
+                state.filtered = None;
             }
         }
     }

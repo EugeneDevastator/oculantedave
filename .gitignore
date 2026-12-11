@@ -1,4 +1,5 @@
 /target
+/dist
 **/*.rs.bk
 .history
 .DS_Store

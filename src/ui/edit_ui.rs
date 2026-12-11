@@ -4,6 +4,7 @@ use crate::utils::*;
 use image::{ColorType, GenericImageView, RgbaImage};
 #[cfg(not(any(target_os = "netbsd", target_os = "freebsd")))]
 use notan::egui::*;
+use std::sync::Arc;
 
 /// Everything related to image editing
 #[allow(unused_variables)]
@@ -17,13 +18,13 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
         if state.edit_state.result_pixel_op.width() == 0 {
             debug!("Edit state pixel comp buffer is default, cloning from image");
             // FIXME This needs to go, and we need to implement operators for DynamicImage
-            state.edit_state.result_pixel_op = img.clone();
+            state.edit_state.result_pixel_op = img.as_ref().clone();
             pixels_changed = true;
         }
         if state.edit_state.result_image_op.width() == 0 {
             debug!("Edit state image comp buffer is default, cloning from image");
             // FIXME This needs to go, and we need to implement operators for DynamicImage
-            state.edit_state.result_image_op = img.clone();
+            state.edit_state.result_image_op = img.as_ref().clone();
             image_changed = true;
         }
     }
@@ -348,7 +349,7 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
                     .clicked()
                 {
                     if let Some(img) = &mut state.current_image {
-                        *img = state.edit_state.result_pixel_op.clone();
+                        *img = Arc::new(state.edit_state.result_pixel_op.clone());
                         state.edit_state = Default::default();
                         // state.dimensions = img.dimensions();
                         pixels_changed = true;
@@ -400,7 +401,8 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
                         let image_to_save = state.edit_state.result_pixel_op.clone();
                         let msg_sender = state.message_channel.0.clone();
                         let err_sender = state.message_channel.0.clone();
-                        let image_info = state.image_metadata.clone();
+                        let image_info =
+                            metadata_for_save(&state.image_metadata, &state.current_path);
 
                         std::thread::spawn(move || {
                             let file_dialog_result = rfd::FileDialog::new()
@@ -460,7 +462,7 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
                             key_slice.as_slice(),
                             &mut state.volatile_settings,
                             |p| {
-                                _ = save_with_encoding(&state.edit_state.result_pixel_op, p, &state.image_metadata, &encoders);
+                                _ = save_with_encoding(&state.edit_state.result_pixel_op, p, &metadata_for_save(&state.image_metadata, &state.current_path), &encoders);
                             },
                             ctx,
                         );
@@ -471,7 +473,7 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
                     let text = if p.exists() { "Overwrite" } else { "Save"};
 
                     let modal = show_modal(ui.ctx(), "Overwrite?", |_|{
-                        _ = save_with_encoding(&state.edit_state.result_pixel_op, p, &state.image_metadata, &state.volatile_settings.encoding_options).map(|_| state.send_message_info("Saved")).map_err(|e| state.send_message_err(&format!("Error: {e}")));
+                        _ = save_with_encoding(&state.edit_state.result_pixel_op, p, &metadata_for_save(&state.image_metadata, &state.current_path), &state.volatile_settings.encoding_options).map(|_| state.send_message_info("Saved")).map_err(|e| state.send_message_err(&format!("Error: {e}")));
                     }, "overwrite");
 
 
@@ -479,7 +481,7 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
                         if p.exists() {
                             modal.open();
                         } else {
-                            _ = save_with_encoding(&state.edit_state.result_pixel_op, p, &state.image_metadata, &state.volatile_settings.encoding_options).map(|_| state.send_message_info("Saved")).map_err(|e| state.send_message_err(&format!("Error: {e}")));
+                            _ = save_with_encoding(&state.edit_state.result_pixel_op, p, &metadata_for_save(&state.image_metadata, &state.current_path), &state.volatile_settings.encoding_options).map(|_| state.send_message_info("Saved")).map_err(|e| state.send_message_err(&format!("Error: {e}")));
                         }
                     }
 
@@ -534,7 +536,7 @@ pub fn edit_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, gfx: &mu
                     let stamp = Instant::now();
                     // start with a fresh copy of the unmodified image
                     // FIXME This needs to go, and we need to implement operators for DynamicImage
-                    state.edit_state.result_image_op = img.clone();
+                    state.edit_state.result_image_op = img.as_ref().clone();
                     for operation in &state.edit_state.image_op_stack {
                         if !operation.active {
                             continue;

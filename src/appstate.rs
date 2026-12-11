@@ -15,7 +15,10 @@ use nalgebra::Vector2;
 use notan::{prelude::Texture, AppState};
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,9 +79,11 @@ pub struct OculanteState {
     //pub current_texture: Option<TexWrap>,
     pub current_texture: TextureWrapperManager,
     pub current_path: Option<PathBuf>,
-    pub current_image: Option<DynamicImage>,
+    pub current_image: Option<Arc<DynamicImage>>,
     pub settings_enabled: bool,
     pub image_metadata: Option<ExtendedImageInfo>,
+    /// Is a background task collecting the extended image info?
+    pub info_requested: bool,
     pub tiling: usize,
     pub mouse_grab: bool,
     pub key_grab: bool,

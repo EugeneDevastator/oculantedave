@@ -33,7 +33,12 @@ fn paint_texture_load_result(
     }
 }
 
-pub fn render_file_icon(icon_path: &Path, ui: &mut Ui, thumbnails: &mut Thumbnails) -> Response {
+pub fn render_file_icon(
+    icon_path: &Path,
+    is_dir: bool,
+    ui: &mut Ui,
+    thumbnails: &mut Thumbnails,
+) -> Response {
     let zoom = 1.;
 
     let size = Vec2::new(
@@ -48,7 +53,7 @@ pub fn render_file_icon(icon_path: &Path, ui: &mut Ui, thumbnails: &mut Thumbnai
     image_rect.min = image_rect.min.round();
     image_rect.set_bottom(image_rect.max.y - THUMB_CAPTION_HEIGHT as f32);
 
-    if icon_path.is_dir() {
+    if is_dir {
         ui.painter().text(
             response.rect.center(),
             Align2::CENTER_CENTER,

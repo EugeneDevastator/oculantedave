@@ -733,8 +733,22 @@ fn update(app: &mut App, state: &mut OculanteState) {
         }
     }
 
-    // redraw if extended info is missing so we make sure it's promply displayed
-    if state.persistent_settings.info_enabled && state.image_metadata.is_none() {
+    // The info panel statistics are expensive to collect. Only request them
+    // when the panel is actually visible, and do it on a worker thread.
+    if state.persistent_settings.info_enabled
+        && state.image_metadata.is_none()
+        && state.current_image.is_some()
+    {
+        if !state.info_requested {
+            state.info_requested = true;
+            send_extended_info(
+                &state.current_image,
+                &state.current_path,
+                &state.extended_info_channel,
+            );
+        }
+        // Keep the loop alive until the result arrives, the app is idle
+        // otherwise and would not pick the metadata up.
         app.window().request_frame();
     }
 
@@ -742,6 +756,7 @@ fn update(app: &mut App, state: &mut OculanteState) {
     if let Ok(info) = state.extended_info_channel.1.try_recv() {
         debug!("Received extended image info for {}", info.name);
         state.image_metadata = Some(info);
+        state.info_requested = false;
         app.window().request_frame();
     }
 
@@ -752,6 +767,8 @@ fn update(app: &mut App, state: &mut OculanteState) {
             Message::LoadError(e) => {
                 state.toasts.error(e);
                 state.current_image = None;
+                state.image_metadata = None;
+                state.info_requested = false;
                 state.is_loaded = true;
                 state.current_texture.clear();
             }
@@ -856,11 +873,14 @@ fn drawe(app: &mut App, gfx: &mut Graphics, plugins: &mut Plugins, state: &mut O
 
                 if !state.persistent_settings.keep_view {
                     state.reset_image = true;
+                }
 
+                // Cache the decoded image regardless of the view setting; it
+                // is shared by pointer with the current image, so this does not
+                // copy the pixel buffer.
+                if state.persistent_settings.max_cache != 0 {
                     if let Some(p) = state.current_path.clone() {
-                        if state.persistent_settings.max_cache != 0 {
-                            state.player.cache.insert(&p, img.clone());
-                        }
+                        state.player.cache.insert(&p, img.clone());
                     }
                 }
                 // always reset if first image
@@ -964,6 +984,7 @@ fn drawe(app: &mut App, gfx: &mut Graphics, plugins: &mut Plugins, state: &mut O
 
         if !matches!(frame, Frame::Animation(_, _)) {
             state.image_metadata = None;
+            state.info_requested = false;
         }
 
         // Deal with everything that sends an image
@@ -1018,15 +1039,8 @@ fn drawe(app: &mut App, gfx: &mut Graphics, plugins: &mut Plugins, state: &mut O
 
         set_title(app, state);
 
-        // Update the image buffer in all cases except incoming edits.
-        // In those cases, we want the image to stay as it is.
-        // TODO: PERF: This copies the image buffer. This should also maybe not run for animation frames
-        // although it looks cool.
-        send_extended_info(
-            &state.current_image,
-            &state.current_path,
-            &state.extended_info_channel,
-        );
+        // The info panel statistics are requested lazily from `update`, so that
+        // normal navigation does not have to analyse every image.
     }
 
     if state.redraw {

@@ -36,7 +36,7 @@ pub fn info_ui(
         let img = if state.edit_state.result_pixel_op.width() > 0 {
             &state.edit_state.result_pixel_op
         } else {
-            img
+            img.as_ref()
         };
 
         // don't do this every frame for performance reasons
