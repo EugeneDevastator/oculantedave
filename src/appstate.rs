@@ -138,9 +138,23 @@ impl OculanteState {
                 .current_path
                 .as_deref()
                 .and_then(|path| path.parent())
+                // Paths like "network port 1234" have an empty parent.
+                .filter(|parent| !parent.as_os_str().is_empty())
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.volatile_settings.last_open_directory.clone()),
         }
+    }
+
+    /// Pick the directory the file browser should start in.
+    ///
+    /// The folder of the current image is the default. Holding Shift falls back
+    /// to the last folder used for browsing.
+    pub fn set_browse_dir(&mut self, shift: bool) {
+        self.filebrowser_last_dir = if shift {
+            BrowserDir::LastOpenDir
+        } else {
+            BrowserDir::CurrentImageDir
+        };
     }
 }
 

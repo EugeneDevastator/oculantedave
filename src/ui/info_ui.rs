@@ -2,7 +2,6 @@ use crate::appstate::OculanteState;
 use crate::comparelist::CompareItem;
 #[cfg(feature = "file_open")]
 use crate::filebrowser::browse_for_image_path;
-use crate::filebrowser::BrowserDir;
 use crate::icons::*;
 use crate::utils::*;
 use egui_plot::{Line, Plot, PlotPoints};
@@ -163,11 +162,7 @@ pub fn info_ui(
                         dark_panel(ui, |ui| {
                             let browser_button = ui.button(format!("{FOLDER} Open another image..."));
                             if browser_button.clicked() {
-                                state.filebrowser_last_dir = if app.keyboard.shift() {
-                                    BrowserDir::CurrentImageDir
-                                } else {
-                                    BrowserDir::LastOpenDir
-                                };
+                                state.set_browse_dir(app.keyboard.shift());
 
                                 // TODO: Automatically insert image into compare list
                                 #[cfg(feature = "file_open")]

@@ -31,7 +31,6 @@ use std::time::Duration;
 
 #[cfg(feature = "file_open")]
 use filebrowser::browse_for_image_path;
-use filebrowser::BrowserDir;
 use oculante::appstate::*;
 use oculante::utils::*;
 use oculante::*;
@@ -472,11 +471,7 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                 }
             }
             if key_pressed(app, state, Browse) {
-                state.filebrowser_last_dir = if app.keyboard.shift() {
-                    BrowserDir::CurrentImageDir
-                } else {
-                    BrowserDir::LastOpenDir
-                };
+                state.set_browse_dir(app.keyboard.shift());
 
                 state.redraw = true;
                 #[cfg(feature = "file_open")]

@@ -1,7 +1,6 @@
 use super::Modal;
 use super::*;
 use crate::appstate::OculanteState;
-use crate::filebrowser::BrowserDir;
 use crate::utils::*;
 #[cfg(not(any(target_os = "netbsd", target_os = "freebsd")))]
 use notan::egui::*;
@@ -282,14 +281,10 @@ pub fn main_menu(ui: &mut Ui, state: &mut OculanteState, app: &mut App, gfx: &mu
         ui.add_space(ui.available_width() - ICON_SIZE * 2. - ICON_SIZE / 2.);
 
         if unframed_button(FOLDER, ui)
-            .on_hover_text("Browse for an image")
+            .on_hover_text("Browse for an image\nShift: open the last folder")
             .clicked()
         {
-            state.filebrowser_last_dir = if app.keyboard.shift() {
-                BrowserDir::CurrentImageDir
-            } else {
-                BrowserDir::LastOpenDir
-            };
+            state.set_browse_dir(app.keyboard.shift());
 
             #[cfg(feature = "file_open")]
             browse_for_image_path(state);
