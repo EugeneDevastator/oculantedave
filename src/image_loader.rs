@@ -2,7 +2,7 @@ use crate::ktx2_loader::CompressedImageFormats;
 use crate::settings::DecoderSettings;
 use crate::utils::{fit, Frame};
 use crate::{appstate::Message, ktx2_loader, FONT};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use psd::Psd;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -10,8 +10,8 @@ use dds::DDS;
 use exr::prelude as exrs;
 use exr::prelude::*;
 use image::{
-    DynamicImage, EncodableLayout, GrayAlphaImage, GrayImage, ImageDecoder, ImageReader, RgbImage,
-    RgbaImage,
+    AnimationDecoder, DynamicImage, EncodableLayout, GrayAlphaImage, GrayImage, ImageDecoder,
+    ImageReader, RgbImage, RgbaImage,
 };
 use jxl_oxide::{JxlImage, PixelFormat};
 use quickraw::Export;
@@ -487,6 +487,22 @@ pub fn open_image(
             use zune_png::PngDecoder;
 
             let contents = std::fs::read(&img_location)?;
+
+            // The image crate's APNG decoder applies frame disposal and
+            // blending correctly. zune-png's composition helper can leave
+            // pieces of earlier frames behind when a frame covers only a
+            // sub-rectangle of the canvas.
+            let is_apng =
+                image::codecs::png::PngDecoder::new(std::io::Cursor::new(contents.as_slice()))
+                    .and_then(|decoder| decoder.is_apng())
+                    .unwrap_or(false);
+            if is_apng {
+                match decode_apng_with_image(contents.as_slice(), &sender) {
+                    Ok(()) => return Ok(receiver),
+                    Err(e) => warn!("Falling back to zune-png for APNG decoding: {e}"),
+                }
+            }
+
             let mut decoder = PngDecoder::new(ZCursor::new(contents));
             decoder.set_options(
                 DecoderOptions::new_fast()
@@ -754,6 +770,31 @@ pub fn open_image(
     }
 
     Ok(receiver)
+}
+
+fn decode_apng_with_image(contents: &[u8], sender: &Sender<Frame>) -> Result<()> {
+    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(contents))
+        .context("Can't decode APNG")?;
+    let frames = decoder.apng()?.into_frames();
+
+    let mut decoded = 0usize;
+    for frame in frames {
+        let frame = frame.context("Can't decode APNG frame")?;
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let delay = if denominator == 0 {
+            0
+        } else {
+            ((numerator as f32 / denominator as f32).round() as u32).min(u16::MAX as u32) as u16
+        };
+        let image = DynamicImage::ImageRgba8(frame.into_buffer());
+        _ = sender.send(Frame::new_animation(image, delay));
+        decoded += 1;
+    }
+
+    if decoded == 0 {
+        bail!("APNG contains no frames");
+    }
+    Ok(())
 }
 
 fn tonemap_rgba(px: [f32; 4]) -> [u8; 4] {
