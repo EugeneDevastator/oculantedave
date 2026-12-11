@@ -16,6 +16,7 @@ pub fn settings_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, _gfx
         Input,
         Debug,
         Decoders,
+        FileAssociations,
         None,
     }
 
@@ -104,6 +105,9 @@ pub fn settings_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, _gfx
                         }
                         if ui.styled_button(format!("{DEBUG} Debug")).clicked() {
                             scroll_to = SettingsState::Debug;
+                        }
+                        if ui.styled_button(format!("{FILE} Files")).clicked() {
+                            scroll_to = SettingsState::FileAssociations;
                         }
                     });
 
@@ -676,6 +680,98 @@ pub fn settings_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, _gfx
                                         }
 
                                     }, ui);
+                                });
+
+                                let file_associations = ui.heading("File associations");
+                                if SettingsState::FileAssociations == scroll_to {
+                                    file_associations.scroll_to_me(Some(Align::TOP));
+                                }
+                                light_panel(ui, |ui| {
+                                    #[cfg(target_os = "windows")]
+                                    {
+                                        let registered = crate::file_assoc::is_registered();
+                                        ui.label(
+                                            RichText::new(if registered {
+                                                "Oculante is registered for this executable."
+                                            } else {
+                                                "Oculante is not registered for this executable."
+                                            })
+                                            .small()
+                                            .color(ui.style().visuals.weak_text_color()),
+                                        );
+                                        ui.add_space(6.);
+
+                                        configuration_item_ui(
+                                            "'Open with' menu",
+                                            "Adds Oculante to the 'Open with' menu for all supported image types. This does not change your current default apps.",
+                                            |ui| {
+                                                if ui
+                                                    .add_enabled(!registered, egui::Button::new("Register"))
+                                                    .clicked()
+                                                {
+                                                    match crate::file_assoc::register() {
+                                                        Ok(()) => state.send_message_info(
+                                                            "Oculante registered for image files",
+                                                        ),
+                                                        Err(e) => state.send_message_err(&format!(
+                                                            "Could not register file types: {e}"
+                                                        )),
+                                                    }
+                                                }
+                                                if ui
+                                                    .add_enabled(registered, egui::Button::new("Remove"))
+                                                    .clicked()
+                                                {
+                                                    match crate::file_assoc::unregister() {
+                                                        Ok(()) => state.send_message_info(
+                                                            "Oculante file associations removed",
+                                                        ),
+                                                        Err(e) => state.send_message_err(&format!(
+                                                            "Could not remove file associations: {e}"
+                                                        )),
+                                                    }
+                                                }
+                                            },
+                                            ui,
+                                        );
+
+                                        configuration_item_ui(
+                                            "Default image viewer",
+                                            "Registers Oculante for its supported image types and tries to make it the default. Windows may still ask you to confirm in the Default Apps settings.",
+                                            |ui| {
+                                                if ui.button("Set as default").clicked() {
+                                                    match crate::file_assoc::set_default() {
+                                                        Ok(()) => state.send_message_info(
+                                                            "Oculante set as the default image viewer",
+                                                        ),
+                                                        Err(e) => state.send_message_err(&format!(
+                                                            "Could not set the default app: {e}"
+                                                        )),
+                                                    }
+                                                }
+                                                if ui.button("Windows settings").clicked() {
+                                                    std::thread::spawn(|| {
+                                                        _ = open::that("ms-settings:defaultapps");
+                                                    });
+                                                }
+                                            },
+                                            ui,
+                                        );
+
+                                        ui.label(
+                                            RichText::new(
+                                                "Windows protects defaults you have already chosen. If the association does not change, confirm it in the Default Apps settings.",
+                                            )
+                                            .small()
+                                            .color(ui.style().visuals.weak_text_color()),
+                                        );
+                                    }
+                                    #[cfg(not(target_os = "windows"))]
+                                    {
+                                        ui.label(
+                                            "File associations are managed by your desktop environment on this platform.",
+                                        );
+                                    }
                                 });
                             });
                         });

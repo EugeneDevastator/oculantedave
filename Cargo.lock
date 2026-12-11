@@ -5804,6 +5804,7 @@ dependencies = [
  "webp-animation",
  "wgpu",
  "windres",
+ "winreg 0.56.0",
  "winres",
  "xmltree",
  "zip 8.5.0",
