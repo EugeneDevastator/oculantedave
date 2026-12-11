@@ -326,11 +326,11 @@ Oculante can support some additional languages such as Arabic, Chinese, Japanese
 <summary>Default Shortcuts</summary>
 
 ### Shortcuts:
-`mouse wheel` = zoom
+`mouse wheel` = prev/next image in folder
 
 `left mouse`,`middle mouse` = pan
 
-`ctrl + mouse wheel` = prev/next image in folder
+`ctrl + mouse wheel` = zoom
 
 `Right mouse` pick color from image (in paint mode)
 

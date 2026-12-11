@@ -515,9 +515,10 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                         app.window().width() as f32 / 2.,
                         app.window().height() as f32 / 2.,
                     );
+                    let target = zoom_anchor(&state.image_geometry, center, delta);
                     state.image_geometry.offset -= scale_pt(
                         state.image_geometry.offset,
-                        center,
+                        target,
                         state.image_geometry.scale,
                         delta,
                     );
@@ -534,9 +535,10 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                         app.window().width() as f32 / 2.,
                         app.window().height() as f32 / 2.,
                     );
+                    let target = zoom_anchor(&state.image_geometry, center, delta);
                     state.image_geometry.offset -= scale_pt(
                         state.image_geometry.offset,
-                        center,
+                        target,
                         state.image_geometry.scale,
                         delta,
                     );
@@ -577,20 +579,16 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
             trace!("Mouse wheel event");
             // Touchpads scroll ten times too slow in the UI otherwise. Seen on Linux
             // and on macOS. Windows reports whole lines, which this leaves alone.
+            let mut navigate_delta = delta_y;
             if cfg!(any(target_os = "linux", target_os = "macos")) {
                 let (x, y) = precise_scroll_remainder(delta_x, delta_y);
                 state.scroll_remainder += Vector2::new(x, y);
+                navigate_delta += y;
             }
             if !state.pointer_over_ui {
                 if app.keyboard.ctrl() {
-                    // Change image to next/prev
-                    // - map scroll-down == next, as that's the natural scrolling direction
-                    if delta_y > 0.0 {
-                        prev_image(state)
-                    } else {
-                        next_image(state)
-                    }
-                } else {
+                    // Ctrl + wheel zooms around the cursor.
+                    state.image_scroll_remainder = 0.0;
                     // A trackpad sends many small steps. The former divisor of 0.1
                     // zoomed about five times too fast on a MacBook.
                     let divisor = if cfg!(target_os = "macos") { 0.5 } else { 10. };
@@ -604,15 +602,36 @@ fn process_events(app: &mut App, state: &mut OculanteState, evt: Event) {
                     let new_scale = state.image_geometry.scale + delta;
                     // limit scale
                     if new_scale > 0.01 && new_scale < 40. {
+                        let target = zoom_anchor(&state.image_geometry, state.cursor, delta);
                         state.image_geometry.offset -= scale_pt(
                             state.image_geometry.offset,
-                            state.cursor,
+                            target,
                             state.image_geometry.scale,
                             delta,
                         );
                         state.image_geometry.scale += delta;
                     }
+                } else {
+                    // The wheel changes images: map scroll-down == next, as
+                    // that's the natural scrolling direction. Precise scrolling
+                    // from a trackpad arrives in many tiny steps, so accumulate
+                    // them and only move by whole wheel notches.
+                    state.image_scroll_remainder += navigate_delta;
+                    const STEP: f32 = 50.0;
+                    let steps = (state.image_scroll_remainder / STEP) as i32;
+                    if steps != 0 {
+                        state.image_scroll_remainder -= steps as f32 * STEP;
+                        for _ in 0..steps.unsigned_abs().min(10) {
+                            if steps > 0 {
+                                prev_image(state)
+                            } else {
+                                next_image(state)
+                            }
+                        }
+                    }
                 }
+            } else {
+                state.image_scroll_remainder = 0.0;
             }
         }
 

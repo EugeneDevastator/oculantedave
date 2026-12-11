@@ -771,6 +771,29 @@ pub fn scale_pt(
     ((pt - origin) * scale_inc) / scale
 }
 
+/// The point that a zoom should keep fixed.
+///
+/// When zooming in, a point in the empty space around the image is not useful:
+/// it would keep that empty space fixed and the image could grow away from the
+/// view. Instead clamp the target to the displayed image rectangle, so the
+/// closest edge or corner is used and the image grows into the view.
+pub fn zoom_anchor(
+    geometry: &ImageGeometry,
+    target: Vector2<f32>,
+    delta: f32,
+) -> Vector2<f32> {
+    if delta <= 0.0 {
+        return target;
+    }
+    let min = geometry.offset;
+    let max = min
+        + Vector2::new(
+            geometry.dimensions.0 as f32 * geometry.scale,
+            geometry.dimensions.1 as f32 * geometry.scale,
+        );
+    Vector2::new(target.x.clamp(min.x, max.x), target.y.clamp(min.y, max.y))
+}
+
 pub fn pos_from_coord(
     origin: Vector2<f32>,
     pt: Vector2<f32>,
@@ -1085,7 +1108,11 @@ pub fn clipboard_to_image() -> Result<DynamicImage> {
 
 pub fn set_zoom(scale: f32, from_center: Option<Vector2<f32>>, state: &mut OculanteState) {
     let delta = scale - state.image_geometry.scale;
-    let zoom_point = from_center.unwrap_or(state.cursor);
+    let zoom_point = zoom_anchor(
+        &state.image_geometry,
+        from_center.unwrap_or(state.cursor),
+        delta,
+    );
     state.image_geometry.offset -= scale_pt(
         state.image_geometry.offset,
         zoom_point,
@@ -1143,5 +1170,49 @@ mod scroll_tests {
     #[test]
     fn tiny_movements_are_not_blown_up() {
         assert_eq!(precise_scroll_remainder(0.1, -0.1), (0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod zoom_anchor_tests {
+    use super::zoom_anchor;
+    use crate::appstate::ImageGeometry;
+    use nalgebra::Vector2;
+
+    fn geometry() -> ImageGeometry {
+        ImageGeometry {
+            scale: 1.0,
+            offset: Vector2::new(100.0, 50.0),
+            dimensions: (200, 100),
+        }
+    }
+
+    #[test]
+    fn zoom_in_anchors_to_the_image_bounds() {
+        let geometry = geometry();
+
+        // Outside on the top left: use the top left corner.
+        assert_eq!(
+            zoom_anchor(&geometry, Vector2::new(0.0, 0.0), 1.0),
+            Vector2::new(100.0, 50.0)
+        );
+        // Outside on the right: keep the cursor height, use the right edge.
+        assert_eq!(
+            zoom_anchor(&geometry, Vector2::new(1000.0, 100.0), 1.0),
+            Vector2::new(300.0, 100.0)
+        );
+        // Outside on the bottom right: use the bottom right corner.
+        assert_eq!(
+            zoom_anchor(&geometry, Vector2::new(500.0, 500.0), 1.0),
+            Vector2::new(300.0, 150.0)
+        );
+
+        // A target inside the image is kept.
+        let inside = Vector2::new(150.0, 75.0);
+        assert_eq!(zoom_anchor(&geometry, inside, 1.0), inside);
+
+        // Zooming out is not clamped.
+        let outside = Vector2::new(0.0, 0.0);
+        assert_eq!(zoom_anchor(&geometry, outside, -1.0), outside);
     }
 }

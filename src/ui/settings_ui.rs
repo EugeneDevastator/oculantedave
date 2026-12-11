@@ -190,7 +190,7 @@ pub fn settings_ui(app: &mut App, ctx: &Context, state: &mut OculanteState, _gfx
                                         ui.styled_checkbox(&mut state.persistent_settings.fit_image_on_window_resize, "");
                                     }, ui);
 
-                                    configuration_item_ui("Zoom multiplier", "Multiplier of how fast the image will change size when using your mouse wheel or trackpad.", |ui| {
+                                    configuration_item_ui("Zoom multiplier", "Multiplier of how fast the image will change size when using ctrl + mouse wheel or trackpad.", |ui| {
                                         ui.add(egui::DragValue::new(&mut state.persistent_settings.zoom_multiplier).range(0.05..=10.0).speed(0.01));
                                     }, ui);
 

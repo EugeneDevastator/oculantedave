@@ -154,7 +154,7 @@ fn main() {
         use std::io::prelude::*;
 
         let shortcuts = read_to_string(shortcut_file).unwrap();
-        let mouse_keys = "`mouse wheel` = zoom\n\n`left mouse`,`middle mouse` = pan\n\n`ctrl + mouse wheel` = prev/next image in folder\n\n`Right mouse` pick color from image (in paint mode)\n\n";
+        let mouse_keys = "`mouse wheel` = prev/next image in folder\n\n`left mouse`,`middle mouse` = pan\n\n`ctrl + mouse wheel` = zoom\n\n`Right mouse` pick color from image (in paint mode)\n\n";
         let new_readme = format!("{readme_wo_keys}<summary>Default Shortcuts</summary>\n\n### Shortcuts:\n{mouse_keys}\n{shortcuts}\n</details>");
         File::create("README.md")
             .unwrap()
